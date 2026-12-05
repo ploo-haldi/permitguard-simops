@@ -51,13 +51,9 @@ modules:
       function: check-permit-fn
       actionVerb: GET
       description: >
-        Assess one Jira permit issue: hazardous SIMOPS overlaps and back-to-back
-        changeovers, unverifiable open permits, isolation/LOTO, type-specific
-        critical controls, SOP
-        currency, competency expiry, window/location/PIC and approval status.
-        Returns verdict, readiness score, per-gate checks, blockers and warnings
-        with evidence and fixes, conflict details, and one next action. Read-only;
-        never authorises work.
+        Assess one Jira permit for SIMOPS overlaps, changeovers, isolation,
+        critical controls, SOP, competency and approval status. Returns verdict,
+        score, checks, evidence, fixes and next action. Read-only.
       inputs:
         issueKey:
           title: Issue key
@@ -69,11 +65,9 @@ modules:
       function: find-conflicts-fn
       actionVerb: GET
       description: >
-        Scan a Jira project for SIMOPS conflict pairs (hazardous first, longest
-        overlap first, with overlap minutes and shared area/asset), hazardous
-        back-to-back changeovers within one hour, summary counts, and a
-        scanTruncated flag when only the 200 newest issues could be scanned.
-        Read-only; never authorises work.
+        Scan a Jira project for SIMOPS conflict pairs and back-to-back
+        changeovers, with overlap, shared area or asset, summary counts and
+        scan truncation status. Read-only.
       inputs:
         projectKey:
           title: Project key
