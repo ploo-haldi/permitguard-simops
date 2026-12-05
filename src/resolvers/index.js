@@ -1,5 +1,10 @@
-import Resolver from '@forge/resolver';
+import ResolverModule from '@forge/resolver';
 import { checkPermit, boardForProjectMeta, seedDemo } from '../lib/jira.js';
+
+// @forge/resolver is CommonJS with exports.default; depending on bundler
+// interop the default import is either the class or the exports object
+// wrapping it ("out_namespaceObject is not a constructor" live). Unwrap once.
+const Resolver = ResolverModule?.default ?? ResolverModule;
 
 const resolver = new Resolver();
 

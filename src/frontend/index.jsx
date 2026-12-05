@@ -1,9 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import ForgeReconciler, {
+import ForgeReconcilerModule, {
   Badge, Button, Heading, HorizontalBarChart, Inline, Lozenge, ProgressBar,
   SectionMessage, Spinner, Stack, Text,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
+
+// CJS/ESM interop guard (see src/resolvers/index.js): unwrap .default once
+// if the bundler hands us the exports object instead of the reconciler.
+const ForgeReconciler = ForgeReconcilerModule?.default ?? ForgeReconcilerModule;
 
 const appearance = (verdict) =>
   verdict === 'NOT READY' || verdict === 'NOT A PERMIT' ? 'removed'

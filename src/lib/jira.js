@@ -1,5 +1,9 @@
-import api, { route } from '@forge/api';
+import apiModule, { route } from '@forge/api';
 import { parsePermit, assessPermit, assessBoard } from './rules.js';
+
+// Same CJS/ESM interop guard as the resolver: default import may be the
+// API object itself or the exports object wrapping it under .default.
+const api = apiModule?.default ?? apiModule;
 
 const FIELDS = 'summary,status,assignee,labels,description,project';
 
