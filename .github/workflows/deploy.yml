@@ -1,0 +1,36 @@
+name: Deploy PermitGuard
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run check
+      - run: npm install -g @forge/cli@16.0.0
+      - name: Login Forge
+        env:
+          FORGE_TOKEN: ${{ secrets.FORGE_API_TOKEN }}
+        run: |
+          forge settings set usage-analytics false
+          printf '%s' "$FORGE_TOKEN" | forge login --email haldiasriyandi00@gmail.com --read-token --non-interactive
+          forge whoami
+      - name: Register app if needed
+        run: |
+          if grep -q REPLACE_WITH_FORGE_APP_ID manifest.yml; then
+            forge register "PermitGuard SIMOPS" --personal --accept-terms --non-interactive
+          fi
+          grep -A2 '^app:' manifest.yml
+      - run: forge deploy --non-interactive
+      - run: forge site provision --non-interactive || true
+      - run: forge install --demo-site --product Jira --confirm-scopes --non-interactive
+      - run: forge deploy -e production --non-interactive
+      - uses: actions/upload-artifact@v4
+        with:
+          name: registered-manifest
+          path: manifest.yml
