@@ -23,7 +23,7 @@ jobs:
       - name: Register app if needed
         run: |
           if grep -q REPLACE_WITH_FORGE_APP_ID manifest.yml; then
-            forge register "PermitGuard SIMOPS" --personal --accept-terms --non-interactive
+            forge register "PermitGuard SIMOPS" --personal --developer-space-id b75a52d4-e74a-4eef-a5eb-6a51a51db631 --accept-terms --non-interactive
           fi
           grep -A2 '^app:' manifest.yml
       - run: forge deploy --non-interactive
