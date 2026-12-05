@@ -64,6 +64,15 @@ const TYPE_ALIASES = {
   fueling: 'fuel-transfer',
   fuelling: 'fuel-transfer',
   'general-work': 'general',
+  fuel: 'fuel-transfer',
+  dive: 'diving',
+  confined: 'confined-space',
+  chemical: 'chemical-transfer',
+  lift: 'lifting',
+  pressure: 'pressure-testing',
+  'water-jet': 'water-jetting',
+  electric: 'electrical',
+  dig: 'excavation',
 };
 
 const norm = (v) => (v || '').toLowerCase().trim().replace(/[\s_/]+/g, '-');
@@ -71,29 +80,37 @@ const norm = (v) => (v || '').toLowerCase().trim().replace(/[\s_/]+/g, '-');
 // punctuation must not turn a known status/type into an unknown one. But a
 // negative note ("complete (pending verification)") is evidence, not noise:
 // keep it so the status veto below can see it.
-const NEGATIVE_NOTE = /\b(pending|incomplete|failed|fail|failure|expired|superseded|obsolete|withdrawn|outdated|replaced|unverified|missing|cancelled|canceled|rejected|void|not|awaiting|unconfirmed|tbc|tbd|outstanding|overdue|progress|except|partial|partially|provisional|retest)\b/i;
+const NEGATIVE_NOTE = /\b(pending|incomplete|failed|fail|failure|expired|superseded|obsolete|withdrawn|outdated|replaced|unverified|missing|cancelled|canceled|rejected|void|not|awaiting|unconfirmed|tbc|tbd|outstanding|overdue|progress|except|partial|partially|provisional|retest|unavailable|absent|delayed|cannot|unable|without|never|lacking|exception|exceptions|conditional|draft|tentative|ish)\b|\bno\s+(longer|one|loto|isolation|fire|rescue|bonding|gas|plan|watch|sds|shoring|exclusion)\b/i;
 const stripNotes = (v) => (v || '')
   .replace(/\(([^)]*)\)/g, (m, inner) => (NEGATIVE_NOTE.test(inner) ? ` ${inner} ` : ' '))
   .trim();
+// Identity fields (type/area/asset) ignore parenthetical notes entirely:
+// "hot-work (pending)" is still hot-work, and "Tank Farm A (pending)" is
+// still Tank Farm A. Status fields keep negative notes via stripNotes.
+const stripAllNotes = (v) => (v || '').replace(/\([^)]*\)/g, ' ').trim();
 const canonicalType = (v) => {
   // "fuel transfer operations" / "diving operation" name the same type as
   // the bare form; the suffix must not slip past the hazardous-pair matrix.
-  const n = norm(stripNotes(v)).replace(/[.,;]+$/, '')
+  const n = norm(stripAllNotes(v)).replace(/[.,;]+$/, '')
     .replace(/-permit$/, '').replace(/-operations?$/, '');
   return TYPE_ALIASES[n] || n;
 };
 // A combined permit ("hot-work / fuel-transfer") carries every listed type:
 // matrix and critical-control checks must see all of them, not just a label.
-const typeSegments = (v) => stripNotes(v)
+const typeSegments = (v) => stripAllNotes(v)
   .split(/[/+,;&]|\band\b/i).map((x) => canonicalType(x)).filter(Boolean);
-const normPlace = (v) => stripNotes(v).toLowerCase().trim()
+const normPlace = (v) => stripAllNotes(v).toLowerCase().trim()
   .replace(/[-_/]+/g, ' ').replace(/[.,;]+/g, ' ').replace(/\s+/g, ' ').trim()
   // A trailing direction qualifier ("Tank Farm A north side") is the same area.
   .replace(/\s+(north|south|east|west|upper|lower|inner|outer)(\s+(side|section|end))?$/, '');
-const normAsset = (v) => stripNotes(v).toLowerCase().replace(/[^a-z0-9]/g, '');
+const normAsset = (v) => stripAllNotes(v).toLowerCase().replace(/[^a-z0-9]/g, '');
 // Placeholder text is not a location: two "TBD" areas must not "match".
-const PLACEHOLDERS = ['tbd', 'tbc', 'unknown', 'n/a', 'na', 'none', '-', '—', '?'];
-const cleanPlace = (v) => (PLACEHOLDERS.includes((v || '').trim().toLowerCase()) ? '' : v);
+const PLACEHOLDERS = ['tbd', 'tbc', 'tba', 'unknown', 'n/a', 'na', 'none', '-', '—', '?',
+  'pending', 'awaiting', 'xxx', 'to-be-confirmed', 'to be confirmed'];
+const cleanPlace = (v) => {
+  const candidate = stripAllNotes(v).trim().toLowerCase().replace(/[.,;]+$/, '').trim();
+  return PLACEHOLDERS.includes(candidate) ? '' : v;
+};
 
 const CLOSED_STATUSES = [
   'done', 'closed', 'cancelled', 'canceled', 'resolved', 'completed',
@@ -108,7 +125,7 @@ const statusIs = (name, list, guardPending = false) => list.some((s) => {
   if (name === s) return true;
   const m = name.match(new RegExp(`^${s.replace(/[- ]/g, '[- ]')}\\s*[-\\u2013\\u2014:(](.*)$`));
   if (!m) return false;
-  return !(guardPending && /\b(pending|incomplete|awaiting|unconfirmed|progress)\b/.test(m[1]));
+  return !(guardPending && /\b(pending|incomplete|awaiting|unconfirmed|progress|reopened|retest|reinstated)\b/.test(m[1]));
 });
 
 export function parsePermit(issue) {
@@ -116,7 +133,7 @@ export function parsePermit(issue) {
   // One-line permits ("PermitType: hot-work; Area: ...") split back into
   // lines at each known key, so every field is still found.
   const text = extractText(f.description).replace(
-    /;\s*(?=(?:Permit|Work|Area|Location|Asset|Equipment|Start|End|Finish|Isolation|LOTO|SOP|Competency|Gas|Atmospheric|Rescue|Fire|Lift|Lifting|Dive|Shoring|Bonding|Earthing|SDS|Exclusion)[\w /-]*[:=])/gi, '\n');
+    /;\s*(?=(?:Permit|Work|Job|Type|Area|Location|Asset|Equipment|Start|End|Finish|Valid|Isolation|LOTO|SOP|Competency|Gas|Atmospheric|Rescue|Fire|Lift|Lifting|Dive|Shoring|Bonding|Earthing|SDS|Exclusion)[\w /-]*[:=])/gi, '\n');
   // Tolerate bullets, bold/code markers and indentation around "Key: value"
   // lines, plus the spaced spellings crews actually write ("Permit Type:").
   const get = (names) => {
@@ -126,7 +143,7 @@ export function parsePermit(issue) {
     // "Bonding/Earthing:") and numbered plain-text lines ("1. PermitType:")
     // name the same field; missing the area label once hid a hazardous pair.
     const matches = [...text.matchAll(new RegExp(
-      '^\\s*(?:\\d{1,3}[.)]\\s*)?(?:[-*\u2022]\\s*)?[*\x60]{0,2}(?:' + names + ')(?:\\s*/\\s*[\\w][\\w -]*?)?[*\x60]{0,2}\\s*[:=][*\x60]{0,2}\\s*(.+)$', 'gim'))];
+      '^\\s*(?:\\d{1,3}[.)]\\s*)?(?:[-*\u2022]\\s*)?[*\x60]{0,2}(?:' + names + ')(?:\\s*/\\s*[\\w][\\w -]*?)?[*\x60]{0,2}\\s*[:=][*\x60]{0,2}\\s*(.*)$', 'gim'))];
     const m = matches[matches.length - 1];
     if (!m) return '';
     const value = m[1].trim().replace(/[\*`]+$/, '').replace(/[.,;]+$/, '').trim();
@@ -134,8 +151,14 @@ export function parsePermit(issue) {
     return quoted ? quoted[2].trim() : value;
   };
   const labels = (Array.isArray(f.labels) ? f.labels : []).map((l) => String(l).toLowerCase());
-  const statusName = (f.status?.name || 'Unknown').trim().replace(/\s+/g, ' ');
-  const permitTypeRaw = get('Permit[\\s_-]?Type|Work[\\s_-]?Type|Type of work');
+  const statusName = String(f.status?.name || 'Unknown').trim().replace(/\s+/g, ' ');
+  let permitTypeRaw = get('Permit[\\s_-]?Type|Work[\\s_-]?Type|Job[\\s_-]?Type|Type of work');
+  if (!permitTypeRaw) {
+    // Bare "Type:" / "Permit:" counts only when the value is a known type,
+    // so ordinary issues mentioning a type do not become permits.
+    const bare = get('Type|Permit');
+    if (typeSegments(bare).some((t) => KNOWN_PERMIT_TYPES.includes(t))) permitTypeRaw = bare;
+  }
   const segments = typeSegments(permitTypeRaw);
   const permitTypes = [...new Set(segments.filter((t) => KNOWN_PERMIT_TYPES.includes(t)))];
   const unknownTypes = [...new Set(segments.filter((t) => !KNOWN_PERMIT_TYPES.includes(t)))];
@@ -143,8 +166,9 @@ export function parsePermit(issue) {
     key: issue?.key,
     summary: f.summary || issue?.key,
     status: statusName,
-    isClosed: f.status?.statusCategory?.key === 'done'
-      || statusIs(statusName.toLowerCase(), CLOSED_STATUSES, true),
+    isClosed: !/\b(reopened|reinstated)\b/i.test(statusName)
+      && (f.status?.statusCategory?.key === 'done'
+        || statusIs(statusName.toLowerCase(), CLOSED_STATUSES, true)),
     isHeld: statusIs(statusName.toLowerCase(), HELD_STATUSES),
     assignee: f.assignee?.displayName || '',
     hasAssignee: Boolean(f.assignee?.accountId || f.assignee?.displayName || f.assignee?.emailAddress),
@@ -154,11 +178,11 @@ export function parsePermit(issue) {
     permitTypes,
     unknownTypes,
     permitTypeSpecified: Boolean(permitTypeRaw),
-    area: cleanPlace(get('Area|Location')),
+    area: cleanPlace(get('Area|Location|Work[\\s_-]?Area')),
     asset: cleanPlace(get('Asset|Equipment')),
-    start: get('Start|Start[\\s_-]?Time'),
-    end: get('End|End[\\s_-]?Time|Finish'),
-    isolation: norm(stripNotes(get('Isolation|LOTO'))),
+    start: get('Start(?:[\\s_-]?(?:Time|Date))?|Valid[\\s_-]?From'),
+    end: get('End(?:[\\s_-]?(?:Time|Date))?|Finish|Valid[\\s_-]?Until'),
+    isolation: norm(stripNotes(get('Isolation(?:[\\s_-]?Status)?|LOTO'))),
     sop: cleanPlace(get('SOP')),
     sopStatus: norm(stripNotes(get('SOP[\\s_-]?Status'))),
     competencyExpiry: get('Competency[\\s_-]?Expiry'),
@@ -176,23 +200,45 @@ export function parsePermit(issue) {
   };
 }
 
-function extractText(node) {
-  if (!node) return '';
+function extractText(node, depth = 0) {
+  if (!node || depth > 50) return '';
   if (typeof node === 'string') return node;
   if (node.type === 'text') return node.text || '';
   if (node.type === 'hardBreak') return '\n';
-  if (node.type === 'mention' || node.type === 'emoji') return node.attrs?.text || '';
+  if (node.type === 'mention' || node.type === 'emoji' || node.type === 'status') {
+    return node.attrs?.text || '';
+  }
+  if (node.type === 'date') {
+    const ts = Number(node.attrs?.timestamp);
+    return Number.isFinite(ts) ? new Date(ts).toISOString().slice(0, 10) : '';
+  }
   if (node.type === 'tableRow') {
-    // A two-column permit table ("PermitType | hot-work") becomes a normal
-    // "Key: value" line; wider rows stay inert text.
+    // A permit table ("PermitType | hot-work | notes") becomes a normal
+    // "Key: value" line when the first cell is a known field label; wider
+    // unknown rows stay inert text.
     const cells = (Array.isArray(node.content) ? node.content : [])
-      .map((cell) => extractText(cell).replace(/\s+/g, ' ').trim());
-    return `${cells.join(cells.length === 2 ? ': ' : ' | ')}\n`;
+      .map((cell) => extractText(cell, depth + 1).replace(/\s+/g, ' ').trim());
+    const label = (cells[0] || '').toLowerCase().replace(/[\s_-]/g, '');
+    const known = ['permittype', 'worktype', 'jobtype', 'type', 'area', 'location',
+      'workarea', 'asset', 'equipment', 'start', 'starttime', 'startdate', 'end',
+      'endtime', 'enddate', 'finish', 'validfrom', 'validuntil', 'isolation',
+      'isolationstatus', 'loto', 'sop', 'sopstatus', 'competencyexpiry', 'gastest',
+      'atmospherictest', 'rescueplan', 'firewatch', 'liftplan', 'liftingplan',
+      'diveplan', 'shoringplan', 'shoring', 'bonding', 'earthing', 'sds',
+      'exclusionzone'];
+    if (cells.length >= 2 && (cells.length === 2 || known.includes(label))) {
+      return `${cells[0]}: ${cells[1]}\n`;
+    }
+    return `${cells.join(' | ')}\n`;
   }
   // Malformed ADF (non-array content) yields no text, never a crash: the
   // issue then reports NOT A PERMIT instead of breaking the panel/action.
-  const inner = (Array.isArray(node.content) ? node.content : []).map(extractText).join('');
-  return ['paragraph', 'heading', 'listItem'].includes(node.type) ? `${inner}\n` : inner;
+  const inner = (Array.isArray(node.content) ? node.content : [])
+    .map((child) => extractText(child, depth + 1)).join('');
+  const block = ['paragraph', 'heading', 'listItem', 'taskItem', 'decisionItem',
+    'codeBlock', 'blockquote', 'panel', 'expand', 'table', 'taskList',
+    'decisionList', 'bulletList', 'orderedList'];
+  return block.includes(node.type) ? `${inner}\n` : inner;
 }
 
 // Date.parse silently rolls impossible dates over (2026-02-31 becomes
@@ -215,6 +261,10 @@ const parseTime = (v) => {
   // Benign crew notes ("2026-12-10T08:00:00Z (local)") are not part of the
   // timestamp; negative notes stay and keep the value unparseable.
   const s = stripNotes(String(v || ''));
+  // Numeric day/month/year is locale-ambiguous (10/12 = 10 Dec or Oct 12)
+  // and Date.parse rolls impossible US dates over; reject it outright
+  // rather than silently shifting a safety window. Bare years likewise.
+  if (/^\d{1,2}[-/.]\d{1,2}[-/.]\d{4}\b/.test(s) || /^\d{4}$/.test(s.trim())) return null;
   const iso = s.match(
     /(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?\s*(Z|[+-]\d{2}:?\d{2})?)?/);
   if (iso) {
@@ -244,6 +294,11 @@ const expiryTime = (v) => {
   if (dmon) return endOfDay(+dmon[3], MONTHS[dmon[2].toLowerCase()], +dmon[1]);
   const mond = raw.match(/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+(\d{1,2}),?\s+(\d{4})$/i);
   if (mond) return endOfDay(+mond[3], MONTHS[mond[1].toLowerCase()], +mond[2]);
+  const monYear = raw.match(/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+(\d{4})$/i);
+  if (monYear) {
+    const y = +monYear[2]; const mo = MONTHS[monYear[1].toLowerCase()];
+    return endOfDay(y, mo, new Date(Date.UTC(y, mo, 0)).getUTCDate());
+  }
   return time(v);
 };
 const overlaps = (a, b) => {
@@ -251,9 +306,16 @@ const overlaps = (a, b) => {
   return [as, ae, bs, be].every((x) => x !== null)
     && as < ae && bs < be && as < be && bs < ae;
 };
-const samePlace = (a, b) =>
-  (a.area && normPlace(a.area) === normPlace(b.area)) ||
-  (a.asset && normAsset(a.asset) === normAsset(b.asset));
+const samePlace = (a, b) => {
+  // Normalised-empty values ("North" vs "South", "---" vs "***") are not a
+  // shared place; both sides must survive normalisation to match.
+  const area = normPlace(a.area || '');
+  const asset = normAsset(a.asset || '');
+  const otherArea = normPlace(b.area || '');
+  return Boolean((area && (area === otherArea
+      || area.replace(/ /g, '') === otherArea.replace(/ /g, '')))
+    || (asset && asset === normAsset(b.asset || '')));
+};
 const typesOf = (p) => (p.permitTypes?.length ? p.permitTypes : [p.permitType]);
 const hazardous = (a, b) =>
   HAZARDOUS_PAIRS.some(([x, y]) =>
@@ -286,10 +348,14 @@ const NEGATIVE_TOKENS = [
   'obsolete', 'withdrawn', 'outdated', 'replaced', 'unverified', 'missing',
   'cancelled', 'canceled', 'rejected', 'void', 'not', 'awaiting',
   'unconfirmed', 'tbc', 'tbd', 'outstanding', 'overdue', 'progress',
-  'except', 'partial', 'partially', 'provisional', 'retest',
+  'except', 'partial', 'partially', 'provisional', 'retest', 'unavailable',
+  'absent', 'delayed', 'cannot', 'unable', 'without', 'never', 'lacking',
+  'exception', 'exceptions', 'conditional', 'draft', 'tentative', 'ish',
 ];
 const statusOk = (value, list) => statusIn(value, list)
-  && !String(value || '').split('-').some((t) => NEGATIVE_TOKENS.includes(t));
+  && !String(value || '').split('-').some((t) => NEGATIVE_TOKENS.includes(t))
+  && !/(^|-)no-(longer|one|loto|isolation|fire|rescue|bonding|gas|plan|watch|sds|shoring|exclusion)(-|$)/
+    .test(String(value || ''));
 // "not-required" legitimately contains "not"; any other negative token
 // ("not-required-pending") vetoes the not-applicable claim.
 const isolationNa = (value) => statusIn(value, ISOLATION_NA)
@@ -324,6 +390,8 @@ export const CRITICAL_CONTROLS = {
   'fuel-transfer': [{ field: 'bonding', label: 'Bonding / earthing', line: 'Bonding: verified', ok: ['connected'] }],
   'chemical-transfer': [{ field: 'sds', label: 'Safety data sheet', line: 'SDS: reviewed', ok: ['attached'] }],
   'pressure-testing': [{ field: 'exclusionZone', label: 'Exclusion zone', line: 'ExclusionZone: in-place', ok: ['established', 'barricaded'] }],
+  electrical: [{ field: 'bonding', label: 'Earthing', line: 'Earthing: verified', ok: ['connected'] }],
+  'water-jetting': [{ field: 'exclusionZone', label: 'Exclusion zone', line: 'ExclusionZone: in-place', ok: ['established', 'barricaded'] }],
 };
 
 const overlapMinutes = (a, b) => {
@@ -333,11 +401,13 @@ const overlapMinutes = (a, b) => {
   return Math.max(0, Math.ceil((e - s) / 60000));
 };
 const fmtDuration = (mins) => (mins >= 60
-  ? `${(mins / 60).toFixed(mins % 60 ? 1 : 0)}h overlap`
+  ? `${Math.floor(mins / 60)}h${String(mins % 60).padStart(2, '0')}m overlap`
   : `${mins}m overlap`);
 const sharedPlace = (a, b) => [
-  a.area && normPlace(a.area) === normPlace(b.area) ? `area ${a.area}` : null,
-  a.asset && normAsset(a.asset) === normAsset(b.asset) ? `asset ${a.asset}` : null,
+  normPlace(a.area || '') && (normPlace(a.area) === normPlace(b.area || '')
+    || normPlace(a.area).replace(/ /g, '') === normPlace(b.area || '').replace(/ /g, ''))
+    ? `area ${a.area}` : null,
+  normAsset(a.asset || '') && normAsset(a.asset) === normAsset(b.asset || '') ? `asset ${a.asset}` : null,
 ].filter(Boolean).join(' + ');
 
 // Structured check summary so Rovo/MCP consumers (and the board) can show
@@ -350,7 +420,7 @@ function summarise(verdict, score, blockers, warnings) {
     return 'pass';
   };
   const checks = {
-    simops: gate(['SIMOPS', 'PROJECT_SCAN']),
+    simops: gate(['SIMOPS', 'PROJECT_SCAN', 'UNKNOWN_PERMIT_TYPE']),
     isolation: gate(['ISOLATION']),
     criticalControls: gate(['CRITICAL_CONTROL']),
     sop: gate(['SOP']),
@@ -358,7 +428,7 @@ function summarise(verdict, score, blockers, warnings) {
     window: gate(['MISSING_WINDOW', 'INVALID_WINDOW', 'WINDOW']),
     location: gate(['MISSING_LOCATION']),
     personInCharge: codes.includes('UNASSIGNED') ? 'warn' : 'pass',
-    status: gate(['PERMIT_ON_HOLD', 'PERMIT_CLOSED', 'NOT_A_PERMIT']),
+    status: gate(['PERMIT_ON_HOLD', 'PERMIT_CLOSED', 'NOT_A_PERMIT', 'APPROVED_WITH_BLOCKERS', 'WORK_STARTED_WITH_BLOCKERS']),
   };
   const nextAction = blockers[0]?.fix || warnings[0]?.fix
     || 'No blockers found. Route to a competent human approver; PermitGuard never authorises work.';
@@ -377,9 +447,11 @@ export function assessPermit(permit, others = [], now = new Date(), options = {}
       evidence: 'No PermitType: line (or permitguard-demo label) was found, so there is nothing to assess.',
       fix: 'Add PermitType:/Area:/Asset:/Start:/End: lines to the issue description.',
     }];
+    const summary = summarise('NOT A PERMIT', 0, blockers, []);
     return {
-      permit, verdict: 'NOT A PERMIT', score: 0, conflicts: [], conflictDetails: [],
-      warnings: [], blockers, disclaimer, ...summarise('NOT A PERMIT', 0, blockers, []),
+      permit, verdict: 'NOT A PERMIT', score: 0, conflicts: [], conflictDetails: [], nearMisses: [],
+      unverifiable: [], warnings: [], blockers, disclaimer, ...summary,
+      checks: Object.fromEntries(Object.keys(summary.checks).map((k) => [k, 'block'])),
     };
   }
   if (permit.isClosed) {
@@ -388,9 +460,11 @@ export function assessPermit(permit, others = [], now = new Date(), options = {}
       evidence: `Jira status is "${permit.status}"; closed permits are excluded from SIMOPS conflict checks.`,
       fix: 'No action. Reopen the issue if this work is still planned.',
     }];
+    const summary = summarise('CLOSED', 100, [], warnings);
     return {
-      permit, verdict: 'CLOSED', score: 100, conflicts: [], conflictDetails: [],
-      blockers: [], warnings, disclaimer, ...summarise('CLOSED', 100, [], warnings),
+      permit, verdict: 'CLOSED', score: 100, conflicts: [], conflictDetails: [], nearMisses: [],
+      unverifiable: [], blockers: [], warnings, disclaimer, ...summary,
+      checks: Object.fromEntries(Object.keys(summary.checks).map((k) => [k, 'pass'])),
     };
   }
 
@@ -423,8 +497,15 @@ export function assessPermit(permit, others = [], now = new Date(), options = {}
       blockers.push({
         code: 'SIMOPS_HAZARDOUS_PAIR',
         title: `Hazardous simultaneous operation with ${c.key}`,
-        evidence: `${permit.permitType} overlaps ${c.permitType} (${where}; ${c.key} runs ${c.start} to ${c.end}).`,
+        evidence: `${typesOf(permit).join(' + ')} overlaps ${typesOf(c).join(' + ')} (${where}; ${c.key} runs ${c.start} to ${c.end}).`,
         fix: 'Reschedule one permit or obtain a documented SIMOPS review before approval.',
+      });
+    } else if (c.unknownTypes?.length || !KNOWN_PERMIT_TYPES.includes(c.permitType)) {
+      blockers.push({
+        code: 'SIMOPS_UNKNOWN_TYPE_OVERLAP',
+        title: `Overlapping work of unknown type with ${c.key}`,
+        evidence: `${c.key} overlaps in ${where} but its type "${c.unknownTypes?.join(', ') || c.permitType}" is not in the SIMOPS matrix, so a hazardous pair cannot be ruled out.`,
+        fix: 'Classify the other permit with a known PermitType, or reschedule one permit.',
       });
     } else {
       warnings.push({
@@ -433,6 +514,83 @@ export function assessPermit(permit, others = [], now = new Date(), options = {}
         evidence: `Both permits occupy the same place at the same time (${where}).`,
         fix: 'Confirm the area controller has coordinated both work parties.',
       });
+    }
+  }
+  // Changeover risk: a hazardous pair in the same place separated by an
+  // hour or less is not simultaneous, but crews, isolations and residual
+  // energy hand over in that gap. Warn, never silently pass it.
+  const nearMisses = [];
+  {
+    const ps = time(permit.start); const pe = time(permit.end);
+    if (ps !== null && pe !== null && ps < pe) {
+      const seenNear = new Set(conflicts.map((c) => c.key));
+      for (const o of others) {
+        if (o.key === permit.key || o.isPermit === false || o.isClosed
+          || seenNear.has(o.key) || !samePlace(permit, o) || !hazardous(permit, o)) continue;
+        const os = time(o.start); const oe = time(o.end);
+        if (os === null || oe === null || os >= oe) continue;
+        const gapMs = os >= pe ? os - pe : ps >= oe ? ps - oe : null;
+        if (gapMs === null || gapMs > 60 * 60000) continue;
+        seenNear.add(o.key);
+        const gapMinutes = Math.ceil(gapMs / 60000);
+        nearMisses.push({
+          key: o.key, permitType: o.permitType, permitTypes: typesOf(o),
+          hazardous: true, gapMinutes, shared: sharedPlace(permit, o),
+        });
+        warnings.push({
+          code: 'SIMOPS_NEAR_MISS',
+          title: `Hazardous changeover with ${o.key} within ${gapMinutes}m`,
+          evidence: `${permit.permitType} and ${o.permitType} use ${sharedPlace(permit, o) || permit.area || permit.asset} back-to-back (${gapMinutes}m gap), so isolation and residual-energy handover overlap in practice.`,
+          fix: 'Confirm the changeover sequence with the area controller, or widen the gap between permits.',
+        });
+      }
+    }
+  }
+  // An open permit that cannot be placed in time or space must not vanish:
+  // if it might overlap this permit, say so instead of reporting clean.
+  const unverifiable = [];
+  {
+    const seen = new Set(conflicts.map((c) => c.key));
+    for (const o of others) {
+      if (o.key === permit.key || o.isPermit === false || o.isClosed || seen.has(o.key)) continue;
+      seen.add(o.key);
+      const otherWindowValid = time(o.start) !== null && time(o.end) !== null
+        && time(o.start) < time(o.end);
+      const otherLocated = Boolean(normPlace(o.area || '') || normAsset(o.asset || ''));
+      let reason = null;
+      if (samePlace(permit, o) && !otherWindowValid) reason = 'same area/asset, work window missing or invalid';
+      else if (overlaps(permit, o) && !otherLocated) reason = 'overlapping window, area/asset missing';
+      else if (!otherWindowValid && !otherLocated) reason = 'work window and area/asset both missing';
+      if (reason) {
+        unverifiable.push({
+          key: o.key, permitType: o.permitType, permitTypes: typesOf(o),
+          hazardous: hazardous(permit, o)
+            || Boolean(o.unknownTypes?.length)
+            || !KNOWN_PERMIT_TYPES.includes(o.permitType),
+          reason,
+        });
+      }
+    }
+    if (unverifiable.length) {
+      const keys = unverifiable.slice(0, 5).map((x) => x.key).join(', ')
+        + (unverifiable.length > 5 ? ` and ${unverifiable.length - 5} more` : '');
+      const detail = unverifiable.slice(0, 5)
+        .map((x) => `${x.key} (${x.reason})`).join('; ');
+      if (unverifiable.some((x) => x.hazardous)) {
+        blockers.push({
+          code: 'SIMOPS_UNVERIFIABLE_HAZARDOUS',
+          title: `Cannot rule out a hazardous conflict with ${keys}`,
+          evidence: `Open permit(s) cannot be verified against this one: ${detail}.`,
+          fix: 'Complete the other permit window/area/type data, or obtain a documented SIMOPS review before approval.',
+        });
+      } else {
+        warnings.push({
+          code: 'SIMOPS_UNVERIFIABLE',
+          title: `Cannot fully verify SIMOPS context against ${keys}`,
+          evidence: `Open permit(s) cannot be verified against this one: ${detail}.`,
+          fix: 'Complete the other permit window/area data so the conflict check is conclusive.',
+        });
+      }
     }
   }
   const ownTypes = typesOf(permit);
@@ -496,6 +654,10 @@ export function assessPermit(permit, others = [], now = new Date(), options = {}
   } else if (!statusOk(permit.isolation, ISOLATION_OK) && !isolationNa(permit.isolation)) {
     blockers.push({ code: 'ISOLATION_INCOMPLETE', title: 'Isolation / LOTO is not complete', evidence: `Isolation status is "${permit.isolation}".`, fix: 'Complete and verify isolation before human approval.' });
   }
+  if (isolationNa(permit.isolation)
+    && ownTypes.some((t) => t !== 'general')) {
+    warnings.push({ code: 'ISOLATION_NOT_REQUIRED_HIGH_RISK', title: 'Isolation marked not required for high-energy work', evidence: `Isolation is "${permit.isolation}" on a ${ownTypes.join(' + ')} permit, where stored energy is normally isolated.`, fix: 'Record why no isolation is required, or complete and verify isolation.' });
+  }
   // A dead token in the SOP reference itself ("SOP: SOP-HW-04 (superseded)")
   // blocks too, even when no SOPStatus line was written.
   if (sopDead(permit.sopStatus) || sopDead(norm(stripNotes(permit.sop || '')))) {
@@ -519,7 +681,18 @@ export function assessPermit(permit, others = [], now = new Date(), options = {}
   } else if (end !== null && expiry < end) {
     blockers.push({ code: 'COMPETENCY_EXPIRES_IN_WINDOW', title: 'Competency expires during the work window', evidence: `Competency expiry ${permit.competencyExpiry} falls before the window ends ${permit.end}.`, fix: 'Renew certification or bring the window forward.' });
   }
+  if (expiry !== null && end !== null && expiry > now.getTime() && expiry >= end && expiry - end <= 30 * DAY) {
+    warnings.push({ code: 'COMPETENCY_EXPIRING_SOON', title: 'Competency expires within 30 days after the window', evidence: `Competency expiry ${permit.competencyExpiry} closely follows the window end ${permit.end}; any slip puts the work past expiry.`, fix: 'Renew certification before approval, or confirm the window cannot slip.' });
+  }
   if (!(permit.hasAssignee ?? permit.assignee)) warnings.push({ code: 'UNASSIGNED', title: 'No assignee / person in charge', evidence: 'The Jira issue is unassigned.', fix: 'Assign the person in charge before approval.' });
+  if (blockers.length) {
+    const statusLower = String(permit.status || '').toLowerCase();
+    if (statusIs(statusLower, ['approved', 'authorised', 'authorized'])) {
+      warnings.push({ code: 'APPROVED_WITH_BLOCKERS', title: 'Jira status is approved despite blockers', evidence: `Status is "${permit.status}" while ${blockers.length} blocker(s) remain, so the approval predates or ignores this evidence.`, fix: 'Send the permit back for re-approval after the blockers are cleared.' });
+    } else if (statusIs(statusLower, ['in progress', 'in-progress', 'started', 'executing', 'underway'])) {
+      warnings.push({ code: 'WORK_STARTED_WITH_BLOCKERS', title: 'Work appears started despite blockers', evidence: `Status is "${permit.status}" while ${blockers.length} blocker(s) remain.`, fix: 'Stop and escalate to the area controller until the blockers are cleared.' });
+    }
+  }
   if (options.scanTruncated) {
     warnings.push({ code: 'PROJECT_SCAN_TRUNCATED', title: 'Project scan was capped', evidence: 'Only the 200 newest project issues were scanned, so an older permit could still conflict with this one.', fix: 'Check older permits in the project manually, or split permits into their own project.' });
   }
@@ -534,15 +707,17 @@ export function assessPermit(permit, others = [], now = new Date(), options = {}
     warnings,
     conflicts: conflicts.map((c) => c.key),
     conflictDetails,
+    nearMisses,
+    unverifiable,
     disclaimer,
     ...summarise(verdict, score, blockers, warnings),
   };
 }
 
-export function assessBoard(permits, now = new Date()) {
+export function assessBoard(permits, now = new Date(), options = {}) {
   return permits
     .filter((p) => p.isPermit !== false && !p.isClosed)
-    .map((p) => assessPermit(p, permits, now))
+    .map((p) => assessPermit(p, permits, now, options))
     .sort((a, b) => a.score - b.score
-      || a.permit.key.localeCompare(b.permit.key, undefined, { numeric: true }));
+      || String(a.permit.key || '').localeCompare(String(b.permit.key || ''), undefined, { numeric: true }));
 }

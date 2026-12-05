@@ -9,7 +9,7 @@ export const validIssueKey = (k) => /^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(cleanKey(
 export const validProjectKey = (k) => /^[A-Za-z][A-Za-z0-9_]*$/.test(cleanKey(k));
 
 export async function fetchIssue(issueKey, asApp = false) {
-  if (!validIssueKey(issueKey)) throw new Error(`Invalid issue key "${issueKey}".`);
+  if (!validIssueKey(issueKey)) throw new Error(`Invalid issue key "${String(issueKey).slice(0, 40)}".`);
   const client = asApp ? api.asApp() : api.asUser();
   const res = await client.requestJira(route`/rest/api/3/issue/${cleanKey(issueKey).toUpperCase()}?fields=${FIELDS}`);
   if (!res.ok) throw new Error(`Jira issue lookup failed (${res.status})`);
@@ -23,7 +23,11 @@ async function fetchIssues(jql, asApp = false) {
   const client = asApp ? api.asApp() : api.asUser();
   const issues = [];
   let nextPageToken = '';
-  while (issues.length < 200) {
+  const seenTokens = new Set();
+  let pages = 0;
+  let lastPage = false;
+  while (issues.length < 200 && pages < 10) {
+    pages += 1;
     // Branch instead of interpolating "&nextPageToken=..." so Forge's route
     // encoding cannot mangle the parameter separators.
     const res = nextPageToken
@@ -31,11 +35,19 @@ async function fetchIssues(jql, asApp = false) {
       : await client.requestJira(route`/rest/api/3/search/jql?jql=${jql}&maxResults=100&fields=${FIELDS}`);
     if (!res.ok) throw new Error(`Jira search failed (${res.status})`);
     const data = await res.json();
-    issues.push(...(data.issues || []));
+    const page = Array.isArray(data.issues) ? data.issues : [];
+    issues.push(...page);
     nextPageToken = data.nextPageToken || '';
-    if (!nextPageToken || data.isLast) break;
+    // A repeated cursor or an empty page with a cursor would loop forever
+    // inside a bounded Forge function; stop and report what was scanned.
+    lastPage = Boolean(data.isLast);
+    if (!nextPageToken || lastPage || !page.length || seenTokens.has(nextPageToken)) break;
+    seenTokens.add(nextPageToken);
   }
-  return { issues, truncated: Boolean(nextPageToken) || issues.length > 200 };
+  return {
+    issues,
+    truncated: (!lastPage && Boolean(nextPageToken)) || issues.length > 200,
+  };
 }
 
 const toPermits = (issues) => {
@@ -48,7 +60,7 @@ const toPermits = (issues) => {
 };
 
 export async function fetchProjectPermitsMeta(projectKey, asApp = false) {
-  if (!validProjectKey(projectKey)) throw new Error(`Invalid project key "${projectKey}".`);
+  if (!validProjectKey(projectKey)) throw new Error(`Invalid project key "${String(projectKey).slice(0, 40)}".`);
   const jql = `project = "${cleanKey(projectKey).toUpperCase()}" ORDER BY created DESC`;
   const { issues, truncated } = await fetchIssues(jql, asApp);
   return { permits: toPermits(issues), truncated };
@@ -68,7 +80,7 @@ export async function checkPermit(issueKey, asApp = false) {
 
 export async function boardForProjectMeta(projectKey, asApp = false) {
   const { permits, truncated } = await fetchProjectPermitsMeta(projectKey, asApp);
-  return { board: assessBoard(permits), truncated };
+  return { board: assessBoard(permits, new Date(), { scanTruncated: truncated }), truncated };
 }
 
 export async function boardForProject(projectKey, asApp = false) {
@@ -78,7 +90,7 @@ export async function boardForProject(projectKey, asApp = false) {
 // Demo plant: one hazardous SIMOPS pair, one permit with isolation/SOP/
 // competency blockers, one clean permit. Dates are relative to seed time so
 // the demo never goes stale before judging.
-function demoPermits(now = new Date()) {
+export function demoPermits(now = new Date()) {
   const day = 24 * 60 * 60 * 1000;
   const start = new Date(now.getTime() + day);
   start.setUTCHours(8, 0, 0, 0);
@@ -101,6 +113,14 @@ function demoPermits(now = new Date()) {
     ].join('\n'),
   }));
 }
+
+const adfDescription = (text) => ({
+  type: 'doc', version: 1,
+  content: text.split('\n').map((line) => ({
+    type: 'paragraph',
+    content: [{ type: 'text', text: line }],
+  })),
+});
 
 async function preferredIssueType(projectKey) {
   const key = cleanKey(projectKey).toUpperCase();
@@ -131,8 +151,22 @@ async function preferredIssueType(projectKey) {
   return 'Task';
 }
 
+// Pure seed plan, unit-tested without Forge: which demo permits are
+// present, missing, or stale enough to refresh back to the locked board.
+export function planDemoSeed(already, demos, now = Date.now()) {
+  const demoBySummary = new Map(demos.map((d) => [d.summary, d]));
+  const demoPresent = already.filter((p) => demoBySummary.has(p.summary));
+  const present = new Set(demoPresent.map((p) => p.summary));
+  const missing = demos.filter((d) => !present.has(d.summary));
+  const stale = demoPresent.filter((p) => p.labels.includes('permitguard-demo')
+    && (!(Date.parse(p.start) > now)
+      || !(Date.parse(p.end) > Date.parse(p.start))
+      || !p.hasAssignee));
+  return { demoBySummary, demoPresent, missing, stale };
+}
+
 export async function seedDemo(projectKey) {
-  if (!validProjectKey(projectKey)) throw new Error(`Invalid project key "${projectKey}".`);
+  if (!validProjectKey(projectKey)) throw new Error(`Invalid project key "${String(projectKey).slice(0, 40)}".`);
   const demos = demoPermits();
   const demoSummaries = new Set(demos.map((d) => d.summary));
   // Union the capped project scan with a label-targeted search, so demo
@@ -150,9 +184,11 @@ export async function seedDemo(projectKey) {
   // screen rejected the labels field on a previous seed.
   const already = existing.filter((p) => !p.isClosed
     && (p.labels.includes('permitguard-demo') || demoSummaries.has(p.summary)));
-  const present = new Set(already.map((p) => p.summary));
-  const missing = demos.filter((d) => !present.has(d.summary));
-  if (!missing.length) return already.map((p) => p.key);
+  // A demo seeded on an earlier day, edited, or unassigned would silently
+  // change the locked 25/75/75/100 board. Refresh only permits carrying
+  // our own demo label (never a same-summary user issue).
+  const { demoBySummary, demoPresent, missing, stale } = planDemoSeed(already, demos);
+  if (!missing.length && !stale.length) return demoPresent.map((p) => p.key);
 
   // Assign demo permits to the clicking user so the clean permit can reach
   // READY FOR HUMAN APPROVAL; best-effort only.
@@ -161,6 +197,19 @@ export async function seedDemo(projectKey) {
     const me = await api.asUser().requestJira(route`/rest/api/3/myself`);
     if (me.ok) accountId = (await me.json()).accountId;
   } catch { /* unassigned demo still works, with a warning */ }
+  for (const permit of stale) {
+    const demo = demoBySummary.get(permit.summary);
+    const fields = { description: adfDescription(demo.description) };
+    const update = (f) => api.asUser().requestJira(route`/rest/api/3/issue/${permit.key}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fields: f }),
+    });
+    let res = accountId ? await update({ ...fields, assignee: { accountId } }) : null;
+    if (!res?.ok) res = await update(fields);
+    if (!res.ok) throw new Error(`Demo refresh failed (${res.status})`);
+  }
+  if (!missing.length) return demoPresent.map((p) => p.key);
   const issueType = await preferredIssueType(projectKey);
 
   const created = [];
@@ -170,13 +219,7 @@ export async function seedDemo(projectKey) {
       summary: demo.summary,
       issuetype: { name: issueType },
       labels: ['permitguard-demo'],
-      description: {
-        type: 'doc', version: 1,
-        content: demo.description.split('\n').map((line) => ({
-          type: 'paragraph',
-          content: [{ type: 'text', text: line }],
-        })),
-      },
+      description: adfDescription(demo.description),
     };
     const create = (f) => api.asUser().requestJira(route`/rest/api/3/issue`, {
       method: 'POST',
@@ -196,8 +239,8 @@ export async function seedDemo(projectKey) {
       res = await create(attempt);
       if (res.ok) break;
     }
-    if (!res.ok) throw new Error(`Demo seed failed (${res.status}): ${await res.text()}`);
+    if (!res.ok) throw new Error(`Demo seed failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
     created.push((await res.json()).key);
   }
-  return [...already.map((p) => p.key), ...created];
+  return [...demoPresent.map((p) => p.key), ...created];
 }

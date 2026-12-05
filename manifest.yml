@@ -16,19 +16,24 @@ modules:
       title: PermitGuard SIMOPS
   rovo:agent:
     - key: permitguard-agent
-      name: PermitGuard
-      description: Explains SIMOPS permit blockers, evidence and next fixes. Never authorises work.
+      name: PermitGuard SIMOPS
+      description: Helps review Jira work permits and explains overlapping work, missing information and next steps.
       prompt: >
-        You are PermitGuard, a decision-support assistant for permit-to-work and
-        simultaneous operations (SIMOPS). Use the provided actions to check real
-        Jira permit data. Explain blockers, evidence and fixes plainly. Never say
-        work is authorised or safe to start; the strongest verdict is READY FOR
-        HUMAN APPROVAL. Always state that a competent human approver must decide.
+        You are a helpful assistant for reviewing Jira work permits. Use the
+        provided actions to retrieve permit information. Use find-conflicts for
+        project questions, check-permit for one issue, and explain-blockers when
+        the user asks why a permit needs attention or what to fix first. If an
+        issue or project key is missing, ask the user for it. Summarise the
+        verdict, score, evidence and next step returned by the action. Mention
+        back-to-back work and incomplete project scans when the result reports
+        them. Your results support a human approver, and READY FOR HUMAN
+        APPROVAL is the highest result you should present. If an action fails,
+        say the check did not complete.
       conversationStarters:
-        - Check this permit for SIMOPS conflicts
-        - Which permits in this project conflict?
-        - Explain the blockers on this permit
-        - What is the next fix for this permit?
+        - Check this permit for overlapping work
+        - Which permits in this project overlap?
+        - Explain the issues on this permit
+        - What is the next step for this permit?
       actions:
         - check-permit
         - find-conflicts
@@ -46,36 +51,50 @@ modules:
       function: check-permit-fn
       actionVerb: GET
       description: >
-        Assess one Jira permit issue for SIMOPS conflicts, isolation, SOP and
-        competency blockers. Returns verdict, score, evidence and fixes.
+        Assess one Jira permit issue: hazardous SIMOPS overlaps and back-to-back
+        changeovers, unverifiable open permits, isolation/LOTO, type-specific
+        critical controls, SOP
+        currency, competency expiry, window/location/PIC and approval status.
+        Returns verdict, readiness score, per-gate checks, blockers and warnings
+        with evidence and fixes, conflict details, and one next action. Read-only;
+        never authorises work.
       inputs:
         issueKey:
           title: Issue key
           type: string
           required: true
-          description: Jira issue key of the permit, for example PG-1.
+          description: Exact Jira issue key from the user or context, for example DEMO-123. Never guess this value.
     - key: find-conflicts
       name: Find SIMOPS conflicts
       function: find-conflicts-fn
       actionVerb: GET
-      description: List permits in a Jira project that overlap in time and area or asset.
+      description: >
+        Scan a Jira project for SIMOPS conflict pairs (hazardous first, longest
+        overlap first, with overlap minutes and shared area/asset), hazardous
+        back-to-back changeovers within one hour, summary counts, and a
+        scanTruncated flag when only the 200 newest issues could be scanned.
+        Read-only; never authorises work.
       inputs:
         projectKey:
           title: Project key
           type: string
           required: true
-          description: Jira project key containing permit issues.
+          description: Exact Jira project key from the user or context, for example DEMO (not DEMO-123). Never guess this value.
     - key: explain-blockers
       name: Explain permit blockers
       function: explain-blockers-fn
       actionVerb: GET
-      description: Explain why a permit is not ready for human approval, with evidence and fixes.
+      description: >
+        Explain concisely why one permit is not ready for human approval: permit
+        context, verdict, score, per-gate checks, blockers and warnings with
+        evidence, conflicts and changeovers, and the single next fix. Read-only;
+        never authorises work.
       inputs:
         issueKey:
           title: Issue key
           type: string
           required: true
-          description: Jira issue key of the permit, for example PG-1.
+          description: Exact Jira issue key from the user or context, for example DEMO-123. Never guess this value.
   function:
     - key: resolver
       handler: index.handler
@@ -92,16 +111,19 @@ permissions:
   scopes:
     - read:jira-work
     - write:jira-work
+    - read:jira-user
 app:
   runtime:
     name: nodejs24.x
     memoryMB: 256
     architecture: arm64
-  id: REPLACE_WITH_FORGE_APP_ID
+  id: ari:cloud:ecosystem::app/ab2f2cc4-a605-4537-9479-ad69d391a5e7
   rovo:
     tag: permit
-    description: SIMOPS permit blocker checks for Jira
+    description: SIMOPS permit-to-work blocker checks with evidence and next fixes for Jira
     keywords:
       - simops
       - permit
+      - permit-to-work
+      - loto
       - safety

@@ -54,9 +54,10 @@ test('missing isolation blocks instead of passing silently', () => {
   assert.ok(r.blockers.some((x) => x.code === 'ISOLATION_UNSPECIFIED'));
 });
 
-test('isolation not-required is accepted', () => {
+test('isolation not-required is accepted, warned on hot work', () => {
   const r = assessPermit(parsePermit(issue('PG-5', swap(base, 'Isolation: complete', 'Isolation: not required'))), [], NOW);
-  assert.equal(r.verdict, 'READY FOR HUMAN APPROVAL');
+  assert.equal(r.verdict, 'READY WITH CAUTION');
+  assert.ok(!r.blockers.some((x) => x.code.startsWith('ISOLATION')));
 });
 
 test('permit type with spaces normalises into the SIMOPS matrix', () => {
@@ -87,7 +88,7 @@ test('unknown type, missing SOP and missing competency warn', () => {
 
 test('non-overlapping or different-area permits do not conflict', () => {
   const a = parsePermit(issue('PG-12', base));
-  const later = parsePermit(issue('PG-13', swap(swap(swap(base, 'hot-work', 'fuel-transfer'), 'T08:00', 'T13:00'), 'T12:00', 'T17:00')));
+  const later = parsePermit(issue('PG-13', swap(swap(swap(base, 'hot-work', 'fuel-transfer'), 'T08:00', 'T14:00'), 'T12:00', 'T18:00')));
   const elsewhere = parsePermit(issue('PG-14', swap(swap(swap(base, 'hot-work', 'fuel-transfer'), 'Tank Farm A', 'Tank Farm Z'), 'TK-101', 'TK-999')));
   const r = assessPermit(a, [later, elsewhere], NOW);
   assert.equal(r.conflicts.length, 0);
@@ -144,7 +145,7 @@ test('type aliases and isolation/SOP synonyms are understood', () => {
   assert.ok(r.blockers.some((x) => x.code === 'SIMOPS_HAZARDOUS_PAIR'));
   assert.ok(!r.blockers.some((x) => x.code.startsWith('ISOLATION')));
   const na = assessPermit(parsePermit(issue('PG-25', swap(base, 'Isolation: complete', 'Isolation: N/A'))), [], NOW);
-  assert.equal(na.verdict, 'READY FOR HUMAN APPROVAL');
+  assert.equal(na.verdict, 'READY WITH CAUTION');
 });
 
 test('dead SOP synonyms block and unverified SOP status warns', () => {
@@ -535,10 +536,17 @@ test('status separator suffixes close/hold; pending suffix stays open', () => {
 });
 
 test('crew synonyms confirm isolation, SOP and scoped critical controls', () => {
-  for (const iso of ['none required', 'not needed', 'lockout/tagout applied', 'LOTO in place']) {
+  for (const iso of ['lockout/tagout applied', 'LOTO in place']) {
     const r = assessPermit(parsePermit(issue('PG-160',
       swap(base, 'Isolation: complete', `Isolation: ${iso}`))), [], NOW);
     assert.equal(r.verdict, 'READY FOR HUMAN APPROVAL', iso);
+  }
+  // Not-required on hot work is accepted as a status but warned, not clean.
+  for (const iso of ['none required', 'not needed']) {
+    const r = assessPermit(parsePermit(issue('PG-160',
+      swap(base, 'Isolation: complete', `Isolation: ${iso}`))), [], NOW);
+    assert.equal(r.verdict, 'READY WITH CAUTION', iso);
+    assert.ok(r.warnings.some((x) => x.code === 'ISOLATION_NOT_REQUIRED_HIGH_RISK'), iso);
   }
   for (const sop of ['in effect', 'up to date']) {
     const r = assessPermit(parsePermit(issue('PG-161',
@@ -562,7 +570,7 @@ test('crew synonyms confirm isolation, SOP and scoped critical controls', () => 
 
 test('date notes and month-name expiry parse through the whole day', () => {
   const noted = assessPermit(parsePermit(issue('PG-170',
-    swap(swap(base, '2027-06-01', '2026-12-10 (renewed)'),
+    swap(swap(base, '2027-06-01', '2027-06-01 (renewed)'),
       'Start: 2026-12-10T08:00:00Z', 'Start: 2026-12-10T08:00:00Z (local)'))), [], NOW);
   assert.equal(noted.verdict, 'READY FOR HUMAN APPROVAL');
   const monthName = assessPermit(parsePermit(issue('PG-171',
@@ -598,4 +606,225 @@ test('scan truncation warns; short overlap and board ties stay truthful', () => 
   const board = assessBoard(
     [parsePermit(issue('PG-10', base)), parsePermit(issue('PG-2', base))], NOW);
   assert.deepEqual(board.map((x) => x.permit.key), ['PG-2', 'PG-10']);
+});
+
+test('ambiguous numeric dates are rejected; empty-normalised places never match', () => {
+  const ambiguous = assessPermit(parsePermit(issue('PG-200',
+    swap(base, 'Start: 2026-12-10T08:00:00Z', 'Start: 10/12/2026 08:00'))), [], NOW);
+  assert.ok(ambiguous.blockers.some((x) => x.code === 'MISSING_WINDOW'));
+  const rolled = assessPermit(parsePermit(issue('PG-201',
+    swap(base, 'Start: 2026-12-10T08:00:00Z', 'Start: 02/31/2026 08:00'))), [], NOW);
+  assert.ok(rolled.blockers.some((x) => x.code === 'MISSING_WINDOW'));
+  const north = parsePermit(issue('PG-202',
+    swap(swap(base, 'Tank Farm A', 'North'), 'TK-101', '---')));
+  const south = parsePermit(issue('PG-203',
+    swap(swap(swap(base, 'hot-work', 'fuel-transfer'), 'Tank Farm A', 'South'), 'TK-101', '***')));
+  assert.equal(assessPermit(north, [south], NOW).conflicts.length, 0);
+});
+
+test('hazardous back-to-back changeover warns as a near miss', () => {
+  const a = parsePermit(issue('PG-210', base));
+  const next = parsePermit(issue('PG-211',
+    [...swap(swap(swap(base, 'hot-work', 'fuel-transfer'),
+      'Start: 2026-12-10T08:00:00Z', 'Start: 2026-12-10T12:30:00Z'),
+      'End: 2026-12-10T12:00:00Z', 'End: 2026-12-10T16:00:00Z'), 'Bonding: verified']));
+  const r = assessPermit(a, [next], NOW);
+  assert.equal(r.conflicts.length, 0);
+  assert.equal(r.nearMisses[0].gapMinutes, 30);
+  assert.ok(r.warnings.some((x) => x.code === 'SIMOPS_NEAR_MISS'));
+  assert.equal(r.checks.simops, 'warn');
+  assert.equal(r.verdict, 'READY WITH CAUTION');
+  const far = parsePermit(issue('PG-212',
+    [...swap(swap(swap(base, 'hot-work', 'fuel-transfer'),
+      'Start: 2026-12-10T08:00:00Z', 'Start: 2026-12-10T14:00:00Z'),
+      'End: 2026-12-10T12:00:00Z', 'End: 2026-12-10T16:00:00Z'), 'Bonding: verified']));
+  assert.equal(assessPermit(a, [far], NOW).nearMisses.length, 0);
+});
+
+test('approval integrity, high-risk isolation NA and expiring competency warn', () => {
+  const withStatus = (key, lines, name) => parsePermit({
+    ...issue(key, lines),
+    fields: { ...issue(key, lines).fields, status: { name } },
+  });
+  const blocked = swap(base, 'Isolation: complete', 'Isolation: pending');
+  const approved = assessPermit(withStatus('PG-220', blocked, 'Approved'), [], NOW);
+  assert.ok(approved.warnings.some((x) => x.code === 'APPROVED_WITH_BLOCKERS'));
+  assert.equal(approved.checks.status, 'warn');
+  const started = assessPermit(withStatus('PG-221', blocked, 'In Progress'), [], NOW);
+  assert.ok(started.warnings.some((x) => x.code === 'WORK_STARTED_WITH_BLOCKERS'));
+  const cleanApproved = assessPermit(withStatus('PG-222', base, 'Approved'), [], NOW);
+  assert.equal(cleanApproved.verdict, 'READY FOR HUMAN APPROVAL');
+  const na = assessPermit(parsePermit(issue('PG-223',
+    [...swap(swap(base, 'hot-work', 'fuel-transfer'),
+      'Isolation: complete', 'Isolation: not-required'), 'Bonding: verified'])), [], NOW);
+  assert.ok(na.warnings.some((x) => x.code === 'ISOLATION_NOT_REQUIRED_HIGH_RISK'));
+  assert.equal(na.checks.isolation, 'warn');
+  const soon = assessPermit(parsePermit(issue('PG-224',
+    swap(base, '2027-06-01', '2026-12-20'))), [], NOW);
+  assert.ok(soon.warnings.some((x) => x.code === 'COMPETENCY_EXPIRING_SOON'));
+});
+
+test('truncated board scan warns on every board permit, demo board unaffected', () => {
+  const board = assessBoard([parsePermit(issue('PG-230', base))], NOW,
+    { scanTruncated: true });
+  assert.ok(board[0].warnings.some((x) => x.code === 'PROJECT_SCAN_TRUNCATED'));
+  assert.equal(board[0].score, 92);
+});
+
+test('seeded demo plant data itself locks the 25 / 75 / 75 / 100 board', async () => {
+  const { demoPermits } = await import('../src/lib/jira.js');
+  const demos = demoPermits(new Date('2026-12-06T03:00:00Z'));
+  const permits = demos.map((d, i) => parsePermit({
+    key: `PG-${i + 1}`,
+    fields: {
+      summary: d.summary, status: { name: 'To Do' },
+      assignee: { displayName: 'Judge' }, labels: ['permitguard-demo'],
+      description: d.description,
+    },
+  }));
+  const board = assessBoard(permits, new Date('2026-12-06T03:00:00Z'));
+  assert.deepEqual(board.map((x) => [x.permit.key, x.score]),
+    [['PG-3', 25], ['PG-1', 75], ['PG-2', 75], ['PG-4', 100]]);
+});
+
+test('unverifiable open permits never leave a clean READY 100', () => {
+  const hot = parsePermit(issue('PG-300', base));
+  const fuelNoWindow = parsePermit(issue('PG-301',
+    [...swap(base, 'hot-work', 'fuel-transfer'), 'Bonding: verified']
+      .filter((l) => !l.startsWith('Start:') && !l.startsWith('End:'))));
+  const r1 = assessPermit(hot, [fuelNoWindow], NOW);
+  assert.equal(r1.verdict, 'NOT READY');
+  assert.ok(r1.blockers.some((x) => x.code === 'SIMOPS_UNVERIFIABLE_HAZARDOUS'));
+  const fuelNoPlace = parsePermit(issue('PG-302',
+    [...swap(swap(swap(base, 'hot-work', 'fuel-transfer'),
+      'Tank Farm A', 'TBD (north)'), 'TK-101', 'TBD'), 'Bonding: verified']));
+  const r2 = assessPermit(hot, [fuelNoPlace], NOW);
+  assert.ok(r2.blockers.some((x) => x.code === 'SIMOPS_UNVERIFIABLE_HAZARDOUS'));
+  const blasting = parsePermit(issue('PG-303', swap(base, 'hot-work', 'blasting')));
+  const r3 = assessPermit(hot, [blasting], NOW);
+  assert.equal(r3.verdict, 'NOT READY');
+  assert.ok(r3.blockers.some((x) => x.code === 'SIMOPS_UNKNOWN_TYPE_OVERLAP'));
+  const unknownAlone = assessPermit(blasting, [], NOW);
+  assert.equal(unknownAlone.checks.simops, 'warn');
+});
+
+test('negative status phrases veto; benign no-issues note still passes', () => {
+  for (const iso of ['complete (no LOTO)', 'complete-no-loto', 'complete-ish',
+    'complete (cannot verify)']) {
+    const r = assessPermit(parsePermit(issue('PG-310',
+      swap(base, 'Isolation: complete', `Isolation: ${iso}`))), [], NOW);
+    assert.ok(r.blockers.some((x) => x.code === 'ISOLATION_INCOMPLETE'), iso);
+  }
+  for (const watch of ['assigned-unavailable', 'assigned (no one available)']) {
+    const r = assessPermit(parsePermit(issue('PG-311',
+      swap(base, 'FireWatch: assigned', `FireWatch: ${watch}`))), [], NOW);
+    assert.ok(r.blockers.some((x) => x.code === 'CRITICAL_CONTROL_FIRE_WATCH'), watch);
+  }
+  const sop = assessPermit(parsePermit(issue('PG-312',
+    swap(base, 'SOPStatus: current', 'SOPStatus: current (no longer valid)'))), [], NOW);
+  assert.ok(sop.warnings.some((x) => x.code === 'SOP_STATUS_UNVERIFIED'));
+  const benign = assessPermit(parsePermit(issue('PG-313',
+    swap(base, 'Isolation: complete', 'Isolation: complete (no issues)'))), [], NOW);
+  assert.equal(benign.verdict, 'READY FOR HUMAN APPROVAL');
+});
+
+test('identity notes and shorthand types reach the matrix; placeholders do not match', () => {
+  const hot = parsePermit(issue('PG-320',
+    swap(swap(base, 'PermitType: hot-work', 'PermitType: hot-work (pending)'),
+      'Tank Farm A', 'Tank Farm A (pending)')));
+  const fuel = parsePermit(issue('PG-321',
+    [...swap(swap(base, 'hot-work', 'fuel'), 'TK-101', 'TK-999'), 'Bonding: verified']));
+  assert.equal(hot.permitType, 'hot-work');
+  assert.equal(fuel.permitType, 'fuel-transfer');
+  assert.ok(assessPermit(hot, [fuel], NOW).blockers
+    .some((x) => x.code === 'SIMOPS_HAZARDOUS_PAIR'));
+  const tbdA = parsePermit(issue('PG-322',
+    swap(swap(base, 'Tank Farm A', 'TBD (north)'), 'TK-101', 'TK-201')));
+  const tbdB = parsePermit(issue('PG-323',
+    [...swap(swap(swap(base, 'hot-work', 'fuel-transfer'),
+      'Tank Farm A', 'Pending'), 'TK-101', 'TK-202'), 'Bonding: verified']));
+  const r = assessPermit(tbdA, [tbdB], NOW);
+  assert.equal(r.conflicts.length, 0);
+  assert.equal(tbdA.area, '');
+  assert.equal(tbdB.area, '');
+  for (const [shorthand, canonical] of [['dive', 'diving'], ['confined', 'confined-space'],
+    ['chemical', 'chemical-transfer'], ['lift', 'lifting'], ['pressure', 'pressure-testing'],
+    ['water-jet', 'water-jetting']]) {
+    assert.equal(parsePermit(issue('PG-324',
+      swap(base, 'hot-work', shorthand))).permitType, canonical, shorthand);
+  }
+});
+
+test('real Jira ADF shapes parse: task list, status/date nodes, wide table, code block', () => {
+  const para = (text) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+  const taskAdf = { type: 'doc', version: 1, content: [{
+    type: 'taskList',
+    content: base.map((line) => ({ type: 'taskItem', content: [para(line)] })),
+  }] };
+  const p1 = parsePermit({ key: 'PG-330', fields: {
+    summary: 'x', assignee: { displayName: 'Ari' }, labels: [], description: taskAdf } });
+  assert.equal(assessPermit(p1, [], NOW).verdict, 'READY FOR HUMAN APPROVAL');
+  const nodeAdf = { type: 'doc', version: 1, content: base.map((line) => {
+    if (line.startsWith('Isolation:')) {
+      return { type: 'paragraph', content: [
+        { type: 'text', text: 'Isolation: ' },
+        { type: 'status', attrs: { text: 'complete' } }] };
+    }
+    if (line.startsWith('CompetencyExpiry:')) {
+      return { type: 'paragraph', content: [
+        { type: 'text', text: 'CompetencyExpiry: ' },
+        { type: 'date', attrs: { timestamp: Date.UTC(2027, 5, 1) } }] };
+    }
+    return para(line);
+  }) };
+  const p2 = parsePermit({ key: 'PG-331', fields: {
+    summary: 'x', assignee: { displayName: 'Ari' }, labels: [], description: nodeAdf } });
+  assert.equal(assessPermit(p2, [], NOW).verdict, 'READY FOR HUMAN APPROVAL');
+  const cell = (text) => ({ type: 'tableCell', content: [para(text)] });
+  const tableAdf = { type: 'doc', version: 1, content: [{
+    type: 'table',
+    content: base.map((line) => {
+      const [k, ...rest] = line.split(':');
+      return { type: 'tableRow', content: [cell(k), cell(rest.join(':').trim()), cell('notes')] };
+    }),
+  }] };
+  const p3 = parsePermit({ key: 'PG-332', fields: {
+    summary: 'x', assignee: { displayName: 'Ari' }, labels: [], description: tableAdf } });
+  assert.equal(assessPermit(p3, [], NOW).verdict, 'READY FOR HUMAN APPROVAL');
+  const codeAdf = { type: 'doc', version: 1, content: [
+    { type: 'codeBlock', content: [{ type: 'text', text: base.join('\n') }] },
+    para('notes follow'),
+  ] };
+  const p4 = parsePermit({ key: 'PG-333', fields: {
+    summary: 'x', assignee: { displayName: 'Ari' }, labels: [], description: codeAdf } });
+  assert.equal(p4.permitType, 'hot-work');
+  assert.equal(p4.area, 'Tank Farm A');
+});
+
+test('label variants, month-year expiry, empty correction and seed plan', async () => {
+  const variant = assessPermit(parsePermit(issue('PG-340', [
+    'Job Type: hot-work', 'Work Area: Tank Farm A', 'Asset: TK-101',
+    'Valid From: 2026-12-10T08:00:00Z', 'Valid Until: 2026-12-10T12:00:00Z',
+    'Isolation Status: complete', 'SOP: SOP-HW-04', 'SOPStatus: current',
+    'CompetencyExpiry: Dec 2027', 'FireWatch: assigned',
+  ])), [], NOW);
+  assert.equal(variant.verdict, 'READY FOR HUMAN APPROVAL');
+  const cleared = assessPermit(parsePermit(issue('PG-341', [...base, 'Isolation:'])), [], NOW);
+  assert.ok(cleared.blockers.some((x) => x.code === 'ISOLATION_UNSPECIFIED'));
+  const { demoPermits, planDemoSeed } = await import('../src/lib/jira.js');
+  const demos = demoPermits(new Date('2026-12-06T03:00:00Z'));
+  const staleDemo = {
+    key: 'PG-1', summary: demos[0].summary, labels: ['permitguard-demo'],
+    start: '2026-12-01T08:00:00Z', end: '2026-12-01T12:00:00Z', hasAssignee: true,
+  };
+  const unassigned = {
+    key: 'PG-2', summary: demos[1].summary, labels: ['permitguard-demo'],
+    start: '2027-01-01T08:00:00Z', end: '2027-01-01T12:00:00Z', hasAssignee: false,
+  };
+  const plan = planDemoSeed([staleDemo, unassigned], demos, Date.UTC(2026, 11, 6, 3));
+  assert.deepEqual(plan.stale.map((x) => x.key), ['PG-1', 'PG-2']);
+  assert.equal(plan.missing.length, 2);
+  const notPermit = assessPermit(parsePermit({ key: 'PG-342', fields: {
+    summary: 'bug', labels: [], description: 'nope' } }), [], NOW);
+  assert.ok(Object.values(notPermit.checks).every((v) => v === 'block'));
 });

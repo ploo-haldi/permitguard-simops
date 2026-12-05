@@ -14,8 +14,9 @@ resolver.define('getAssessment', async ({ context }) => {
   throw new Error('Open PermitGuard from a Jira issue or project page.');
 });
 
-resolver.define('seedDemo', async ({ context, payload }) => {
-  const projectKey = context?.extension?.project?.key || payload?.projectKey;
+resolver.define('seedDemo', async ({ context }) => {
+  // Seed only into the project the user is looking at, never a payload key.
+  const projectKey = context?.extension?.project?.key;
   if (!projectKey) throw new Error('Project key is required to load the demo plant.');
   const created = await seedDemo(projectKey);
   const { board, truncated } = await boardForProjectMeta(projectKey);
