@@ -28,7 +28,7 @@ jobs:
           grep -A2 '^app:' manifest.yml
       - run: forge deploy --non-interactive
       - run: forge site provision --non-interactive || true
-      - run: forge install --demo-site --product Jira --confirm-scopes --non-interactive
+      - run: forge install --demo-site --product Jira --confirm-scopes --environment development --non-interactive
       - run: forge deploy -e production --non-interactive
       - uses: actions/upload-artifact@v4
         with:
